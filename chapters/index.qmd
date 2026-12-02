@@ -43,13 +43,14 @@ Random Forests. Reducción de varianza. Importancia de Variables para estrategia
 ### Redes neuronales
 Introducción a redes neuronales y arquitecturas populares.
 
-## IV. Temas selectos (con suficiente tiempo)
+## IV. Temas selectos
+
+### Desarrollo con agentes
+[Workshop introductorio de agentes](https://opensource-latinamerica.github.io/el-workshops/introductorio/)
 
 ### Estimación de elasticidades
 Problemas de regresión simple, 2SLS, Double ML.
 
-### Detección de Anomalías
-Isolation Forests.
 
 # Evaluación {.unnumbered}
 

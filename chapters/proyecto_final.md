@@ -47,5 +47,5 @@ El objetivo de este proyecto es aplicar de manera práctica y rigurosa la metodo
     - El código debe ser completamente reproducible y estar bien documentado.
     - Se aceptará en formato de Jupyter Notebook (.ipynb) mediante un enlace a un repositorio de GitHub.
 3. Presentación final
-    - Una exposición que se llevará a cabo el día del examen final (10-15 minutos).
+    - Una exposición que se llevará a cabo el día del examen final (10 minutos, cualquier tiempo extra es penalizado).
     - La presentación debe enfocarse en los hallazgos más relevantes, el valor generado por el modelo y las recomendaciones de despliegue, sintetizando el trabajo técnico para una audiencia ejecutiva.
