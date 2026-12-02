@@ -18,6 +18,7 @@ book:
     - 05_arboles.qmd
     - 06_bosques.qmd
     - 07_boosting.qmd
+    - 09_elasticidades.qmd
     #- 08_redes_neuronales.qmd
     - proyecto_final.md
   open-graph: true

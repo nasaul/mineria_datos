@@ -1,0 +1,708 @@
+---
+format:
+  html:
+    code-fold: true
+execute:
+  warning: false
+---
+
+# Estimación de Elasticidades {#sec-elasticidades}
+
+```{python}
+#| include: false
+import warnings
+warnings.filterwarnings('ignore')
+```
+
+## Motivación: ¿cuánto cae la venta si subo el precio?
+
+Una de las preguntas más frecuentes en cualquier negocio es: **si subo el precio 1%, ¿en qué porcentaje cambia la cantidad vendida?** Ese número es la **elasticidad precio de la demanda**:
+
+$$\varepsilon = \frac{\partial \log Q}{\partial \log P} \approx \frac{\%\Delta Q}{\%\Delta P}$$
+
+Si $\varepsilon = -0.8$, subir el precio 10% reduce la cantidad demandada aproximadamente 8%. Con la elasticidad se decide la política de precios, se simulan promociones, se calcula el efecto de un impuesto o se planea el inventario.
+
+La tentación natural es tomar datos históricos de precio y cantidad, aplicar logaritmos y correr una regresión:
+
+$$\log Q_t = \alpha + \beta \log P_t + u_t$$
+
+Los logaritmos tienen una propiedad muy conveniente: el coeficiente $\beta$ **es directamente** la elasticidad. Parece que todo lo que aprendimos de regresión resuelve el problema... y sin embargo **esta regresión casi nunca estima la elasticidad**. El problema no es la forma funcional (los logaritmos están bien), sino de dónde vienen los datos.
+
+### Cada punto es un equilibrio, no una curva
+
+Lo que observamos en un mercado no son puntos de la curva de demanda. Son **intersecciones** entre una curva de demanda y una curva de oferta, y *ambas* se mueven todo el tiempo:
+
+- La **demanda** se mueve por ingreso de los hogares, temporadas, festividades, clima, modas...
+- La **oferta** se mueve por cosechas, costos de fertilizantes, transporte, plagas, lluvias...
+
+Modelemos un mercado con
+
+$$
+\begin{aligned}
+\text{Demanda:} \quad \log Q &= a_d + \beta \log P + u^d, \qquad \beta = -0.8 \\
+\text{Oferta:} \quad \log Q &= a_s + \delta \log P + u^s, \qquad \delta = +0.8
+\end{aligned}
+$$
+
+donde $u^d$ y $u^s$ son los choques que desplazan cada curva. La siguiente animación muestra 40 periodos: en cada uno las dos curvas se desplazan al azar y el mercado se ubica en su intersección. Vamos dejando el rastro de los equilibrios y ajustando una regresión por mínimos cuadrados.
+
+```{python}
+#| label: fig-animacion-oferta-demanda
+#| fig-cap: "Oferta (naranja) y demanda (azul) se desplazan en cada periodo. Solo observamos los equilibrios (puntos). Al final la nube de puntos no tiene ninguna pendiente: la regresión (rojo) estima una elasticidad cercana a cero aunque la verdadera es -0.8."
+#| echo: true
+
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation
+from IPython.display import HTML
+
+BETA, DELTA = -0.8, 0.8      # pendientes verdaderas de demanda y oferta
+A_D, A_S = 3.0, 1.4          # interceptos
+
+rng = np.random.default_rng(7)
+T = 40
+estandarizar = lambda x: (x - x.mean()) / x.std()
+# Choques de igual varianza: es justo el caso en que la nube queda sin correlación
+u_d = 0.25 * estandarizar(rng.normal(size=T))
+u_s = 0.25 * estandarizar(rng.normal(size=T))
+
+p_eq = (A_D - A_S + u_d - u_s) / (DELTA - BETA)
+q_eq = A_D + BETA * p_eq + u_d
+
+q_grid = np.linspace(1.4, 3.4, 50)
+fig, ax = plt.subplots(figsize=(7, 5.5), dpi=80)
+
+def frame(t):
+    ax.clear()
+    # Curvas del periodo t (precio en el eje vertical, como en economía)
+    ax.plot(q_grid, (q_grid - A_D - u_d[t]) / BETA, color="tab:blue", lw=2, label="Demanda")
+    ax.plot(q_grid, (q_grid - A_S - u_s[t]) / DELTA, color="tab:orange", lw=2, label="Oferta")
+    ax.plot(q_grid, (q_grid - A_D) / BETA, color="tab:blue", ls=":", alpha=0.5,
+            label="Demanda promedio (pendiente real)")
+    ax.scatter(q_eq[:t], p_eq[:t], color="gray", s=30, alpha=0.7)
+    ax.scatter(q_eq[t], p_eq[t], color="black", s=80, zorder=5, label="Equilibrio actual")
+    if t >= 2:
+        b, a = np.polyfit(p_eq[: t + 1], q_eq[: t + 1], 1)
+        p_line = np.linspace(0.4, 1.6, 10)
+        ax.plot(a + b * p_line, p_line, color="red", lw=2.5,
+                label=f"Regresión log Q ~ log P: β̂ = {b:.2f}")
+    ax.set(xlim=(1.4, 3.4), ylim=(0.4, 1.6), xlabel="log Q (cantidad)", ylabel="log P (precio)",
+           title=f"Periodo {t + 1} de {T}")
+    ax.legend(loc="upper right", fontsize=8)
+
+anim = FuncAnimation(fig, frame, frames=T, interval=350)
+plt.close(fig)
+HTML(anim.to_jshtml())
+```
+
+La regresión termina con una pendiente prácticamente nula: concluiríamos que el precio *no afecta* las ventas, cuando en realidad cada 1% de aumento las reduce 0.8%.
+
+### ¿Qué estima entonces la regresión?
+
+Resolviendo el sistema, el precio de equilibrio es $\log P = \frac{a_d - a_s + u^d - u^s}{\delta - \beta}$. Si los choques son independientes, con varianzas $\sigma_d^2$ y $\sigma_s^2$, el estimador de MCO converge a
+
+$$
+\operatorname{plim} \hat\beta_{MCO} = \frac{\operatorname{Cov}(\log P, \log Q)}{\operatorname{Var}(\log P)} = \frac{\delta\, \sigma_d^2 + \beta\, \sigma_s^2}{\sigma_d^2 + \sigma_s^2}
+$$
+
+Es un **promedio ponderado de la pendiente de la oferta y la de la demanda**:
+
+- Si solo se mueve la oferta ($\sigma_d^2 = 0$), los puntos trazan la curva de demanda y MCO recupera $\beta$.
+- Si solo se mueve la demanda ($\sigma_s^2 = 0$), los puntos trazan la curva de **oferta** y MCO estima $\delta$, ¡con el signo equivocado!
+- En la animación $\sigma_d = \sigma_s$ y $\delta = -\beta$, así que el promedio es exactamente cero.
+
+::: {.callout-important}
+## El problema es de identificación, no de ajuste
+
+Ninguna transformación de las variables, ningún modelo más flexible y ninguna cantidad de datos arregla esto. Con un millón de observaciones, MCO estima con mucha precisión **el número equivocado**. El precio es una variable **endógena**: está correlacionada con el error de la demanda $u^d$ porque cuando la demanda sube, el precio también sube. Este fenómeno se llama **sesgo de simultaneidad** y es un caso particular del sesgo por variable omitida.
+:::
+
+Esta es exactamente la diferencia entre **predecir** y **estimar un efecto causal**. Un modelo que predice $Q$ a partir de $P$ con datos históricos puede ser excelente para pronosticar, pero no responde "¿qué pasa si *yo* muevo el precio?". Para eso necesitamos variación en el precio que no venga de la demanda.
+
+## Variables instrumentales: el mercado de la papa
+
+### La idea
+
+Si la nube de puntos mezcla movimientos de oferta y de demanda, necesitamos **aislar los movimientos de la oferta**: cuando solo la oferta se desplaza, los equilibrios se deslizan *a lo largo* de la curva de demanda y revelan su pendiente.
+
+Un **instrumento** $Z$ es una variable que mueve la oferta pero no tiene nada que ver con la demanda. En el mercado de la papa, un candidato clásico es la **lluvia** en las zonas productoras: afecta la cosecha (y por tanto la oferta y el precio), pero a quien compra papas en la Ciudad de México no le importa cuánto llovió en los campos de Puebla o Veracruz.
+
+Esta idea es antigua: Philip Wright la propuso en 1928 precisamente para estimar curvas de oferta y demanda de productos agrícolas [@wright1928].
+
+```{mermaid}
+%%| fig-cap: "Estructura causal del mercado. La lluvia solo llega a la cantidad a través del precio; los choques de demanda afectan a ambos y confunden la relación."
+flowchart LR
+    Z[Lluvia en zonas productoras] --> P[Precio]
+    P --> Q[Cantidad demandada]
+    U[Choques de demanda no observados] --> P
+    U --> Q
+```
+
+### Datos simulados
+
+Simulamos 10 años de datos semanales del mercado de la papa. La lluvia (estandarizada) desplaza la oferta: más lluvia, más cosecha, precio más bajo.
+
+$$
+\begin{aligned}
+\text{Demanda:} \quad \log Q_t &= 3.0 - 0.8 \log P_t + u^d_t \\
+\text{Oferta:} \quad \log Q_t &= 1.4 + 0.8 \log P_t + 0.15\, \text{lluvia}_t + u^s_t
+\end{aligned}
+$$
+
+```{python}
+#| label: datos-papa
+#| echo: true
+
+import pandas as pd
+
+def simular_papa(n=520, efecto_lluvia=0.15, lluvia_en_demanda=0.0, seed=0):
+    """Mercado de la papa en equilibrio. Regresa un DataFrame con log precio, log cantidad y lluvia."""
+    rng = np.random.default_rng(seed)
+    lluvia_mm = rng.gamma(4, 25, n)                          # mm de lluvia en la semana
+    lluvia = (lluvia_mm - lluvia_mm.mean()) / lluvia_mm.std()
+    u_d = rng.normal(0, 0.21, n)                             # choques de demanda (no observados)
+    u_s = rng.normal(0, 0.15, n)                             # choques de oferta (no observados)
+    # Equilibrio: demanda = oferta  ->  despejamos el precio
+    log_p = (A_D - A_S + lluvia_en_demanda * lluvia - efecto_lluvia * lluvia + u_d - u_s) / (DELTA - BETA)
+    log_q = A_D + BETA * log_p + lluvia_en_demanda * lluvia + u_d
+    return pd.DataFrame({"log_p": log_p, "log_q": log_q, "lluvia": lluvia, "lluvia_mm": lluvia_mm})
+
+papa = simular_papa()
+papa.head()
+```
+
+Primero, la regresión ingenua:
+
+```{python}
+#| label: ols-papa
+#| echo: true
+
+from sklearn.linear_model import LinearRegression
+
+ols = LinearRegression().fit(papa[["log_p"]], papa["log_q"])
+print(f"Elasticidad verdadera:      {BETA:.3f}")
+print(f"Elasticidad estimada (MCO): {ols.coef_[0]:.3f}")
+```
+
+MCO subestima muchísimo la sensibilidad al precio. Un gerente que confiara en este número pensaría que la demanda es casi inelástica y subiría precios.
+
+### Mínimos cuadrados en dos etapas (2SLS)
+
+El procedimiento de **mínimos cuadrados en dos etapas** (*Two-Stage Least Squares*, 2SLS) usa el instrumento así:
+
+1. **Primera etapa.** Regresar el precio contra el instrumento y quedarse con la predicción:
+   $$\log P_t = \pi_0 + \pi_1 \text{lluvia}_t + v_t \quad \Rightarrow \quad \widehat{\log P}_t = \hat\pi_0 + \hat\pi_1 \text{lluvia}_t$$
+2. **Segunda etapa.** Regresar la cantidad contra el precio **predicho**:
+   $$\log Q_t = \alpha + \beta \, \widehat{\log P}_t + e_t$$
+
+El coeficiente $\hat\beta$ de la segunda etapa es el estimador de variables instrumentales.
+
+```{python}
+#| label: 2sls-papa
+#| echo: true
+
+# Primera etapa: precio ~ lluvia
+etapa1 = LinearRegression().fit(papa[["lluvia"]], papa["log_p"])
+papa["log_p_hat"] = etapa1.predict(papa[["lluvia"]])
+
+# Segunda etapa: cantidad ~ precio predicho
+etapa2 = LinearRegression().fit(papa[["log_p_hat"]], papa["log_q"])
+
+print(f"Primera etapa: log P = {etapa1.intercept_:.3f} + ({etapa1.coef_[0]:.3f}) · lluvia")
+print(f"Elasticidad estimada (2SLS): {etapa2.coef_[0]:.3f}   (verdadera: {BETA})")
+```
+
+```{python}
+#| label: fig-dos-etapas
+#| fig-cap: "Las dos etapas. (a) Los datos crudos casi no tienen pendiente. (b) Primera etapa: la lluvia mueve el precio. (c) Segunda etapa: contra el precio predicho por la lluvia, la cantidad sí revela la curva de demanda."
+#| fig-width: 14
+#| fig-height: 4.5
+#| echo: true
+
+fig, axes = plt.subplots(1, 3, figsize=(14, 4.5))
+p_line = np.linspace(papa.log_p.min(), papa.log_p.max(), 10)
+
+ax = axes[0]
+ax.scatter(papa.log_p, papa.log_q, s=12, alpha=0.4, color="gray")
+ax.plot(p_line, ols.intercept_ + ols.coef_[0] * p_line, "r", lw=2, label=f"MCO: {ols.coef_[0]:.2f}")
+ax.plot(p_line, A_D + BETA * p_line, "k--", lw=2, label=f"Demanda real: {BETA}")
+ax.set(title="(a) Datos observados", xlabel="log P", ylabel="log Q")
+ax.legend()
+
+ax = axes[1]
+ax.scatter(papa.lluvia, papa.log_p, s=12, alpha=0.4, color="tab:green")
+ll = np.linspace(papa.lluvia.min(), papa.lluvia.max(), 10)
+ax.plot(ll, etapa1.intercept_ + etapa1.coef_[0] * ll, "k", lw=2)
+ax.set(title="(b) Primera etapa: precio ~ lluvia", xlabel="lluvia (estandarizada)", ylabel="log P")
+
+ax = axes[2]
+ax.scatter(papa.log_p_hat, papa.log_q, s=12, alpha=0.4, color="tab:blue")
+ph = np.linspace(papa.log_p_hat.min(), papa.log_p_hat.max(), 10)
+ax.plot(ph, etapa2.intercept_ + etapa2.coef_[0] * ph, "b", lw=2, label=f"2SLS: {etapa2.coef_[0]:.2f}")
+ax.plot(ph, A_D + BETA * ph, "k--", lw=2, label=f"Demanda real: {BETA}")
+ax.set(title="(c) Segunda etapa: cantidad ~ precio predicho", xlabel="log P predicho", ylabel="log Q")
+ax.legend()
+plt.tight_layout()
+plt.show()
+```
+
+### ¿Por qué se necesitan dos etapas?
+
+El precio observado es la suma de dos tipos de variación:
+
+$$\log P_t = \underbrace{\hat\pi_0 + \hat\pi_1 \text{lluvia}_t}_{\text{variación limpia (oferta)}} + \underbrace{\hat v_t}_{\text{variación contaminada}}$$
+
+- La **parte explicada por la lluvia** solo puede provenir de desplazamientos de la oferta. Mover el precio con ella es como si alguien hubiera hecho un experimento moviendo el precio "desde fuera".
+- El **residuo** $\hat v_t$ contiene todo lo demás, incluyendo los choques de demanda $u^d_t$. Es la parte que contamina a MCO.
+
+La **primera etapa** es un filtro: separa la variación del precio que es útil de la que no lo es. La **segunda etapa** mide la respuesta de la cantidad usando *solo* la variación útil. Sin la primera etapa no hay forma de quitar la contaminación; sin la segunda etapa no medimos la elasticidad.
+
+Una forma equivalente de verlo, cuando hay un solo instrumento, es el **estimador de Wald**: la elasticidad es el cociente entre cuánto mueve la lluvia a la cantidad (*forma reducida*) y cuánto mueve la lluvia al precio (*primera etapa*):
+
+$$\hat\beta_{IV} = \frac{\widehat{\operatorname{Cov}}(Z, \log Q)}{\widehat{\operatorname{Cov}}(Z, \log P)} = \frac{\text{efecto de la lluvia en } Q}{\text{efecto de la lluvia en } P}$$
+
+Si la lluvia baja el precio 9% y sube la cantidad vendida 7.5%, entonces cada 1% de precio mueve la cantidad $-0.8\%$.
+
+```{python}
+#| label: wald
+#| echo: true
+
+def iv(y, d, z):
+    """Estimador IV con un instrumento: theta = cov(z, y) / cov(z, d), con error estándar robusto.
+    Con z = d es exactamente MCO."""
+    y, d, z = (np.asarray(v, dtype=float) - np.mean(v) for v in (y, d, z))
+    theta = (z @ y) / (z @ d)
+    resid = y - theta * d                     # residuo con el precio REAL, no el predicho
+    se = np.sqrt(np.sum(z**2 * resid**2)) / abs(z @ d)
+    return theta, se
+
+theta, se = iv(papa.log_q, papa.log_p, papa.lluvia)
+print(f"Wald / IV: {theta:.3f}  (error estándar {se:.3f})")
+```
+
+::: {.callout-warning}
+## No calcules los errores estándar de la segunda etapa a mano
+
+Si corres literalmente dos regresiones, el coeficiente es correcto pero los errores estándar que reporta la segunda regresión **no lo son**: usan residuos calculados con $\widehat{\log P}$ en lugar de $\log P$ y no reconocen que $\widehat{\log P}$ fue estimado. La función `iv` de arriba (o paquetes como `linearmodels`) calcula los residuos con el precio real.
+:::
+
+### Los supuestos de un instrumento válido
+
+Un instrumento no se valida con los datos: se **defiende con argumentos** sobre cómo funciona el mundo. Necesitamos tres condiciones.
+
+| Supuesto | Qué dice | En el mercado de la papa | ¿Se puede verificar? |
+|---|---|---|---|
+| **Relevancia** | $Z$ mueve a $P$: $\operatorname{Cov}(Z, P) \neq 0$ | La lluvia afecta la cosecha y con ello el precio | Sí: estadístico F de la primera etapa |
+| **Exogeneidad** (independencia) | $Z$ no está correlacionado con los choques de demanda $u^d$ | La lluvia "cae del cielo": no depende de lo que quieren los consumidores | No, se argumenta |
+| **Restricción de exclusión** | $Z$ afecta a $Q$ **solo a través** de $P$ | La lluvia en el campo no cambia, por sí misma, cuántas papas quieres comprar | No, se argumenta |
+
+#### Relevancia e instrumentos débiles
+
+Si el instrumento mueve poco al precio, el denominador de Wald es casi cero y el estimador explota. La regla práctica es exigir un **estadístico F de la primera etapa mayor a 10** (con los criterios modernos, idealmente bastante más).
+
+```{python}
+#| label: fig-instrumento-debil
+#| fig-cap: "Distribución del estimador IV en 2,000 simulaciones para tres intensidades del efecto de la lluvia sobre la oferta. Con un instrumento débil, el estimador está sesgado hacia MCO y tiene colas enormes."
+#| fig-width: 13
+#| fig-height: 4.5
+#| echo: true
+
+def f_primera_etapa(d, z):
+    r2 = np.corrcoef(d, z)[0, 1] ** 2
+    return r2 / (1 - r2) * (len(d) - 2)
+
+fig, axes = plt.subplots(1, 3, figsize=(13, 4.5), sharey=True)
+for ax, fuerza in zip(axes, [0.15, 0.03, 0.01]):
+    est, F = [], []
+    for s in range(2000):
+        df = simular_papa(efecto_lluvia=fuerza, seed=s)
+        est.append(iv(df.log_q, df.log_p, df.lluvia)[0])
+        F.append(f_primera_etapa(df.log_p, df.lluvia))
+    est = np.clip(est, -3, 1.5)
+    ax.hist(est, bins=np.linspace(-3, 1.5, 60), color="tab:purple", alpha=0.7)
+    ax.axvline(BETA, color="k", ls="--", label="Verdadera")
+    ax.axvline(np.median(est), color="red", label=f"Mediana: {np.median(est):.2f}")
+    ax.set(title=f"Efecto lluvia = {fuerza}  (F mediano ≈ {np.median(F):.0f})", xlabel="β̂ IV")
+    ax.legend(fontsize=8)
+plt.tight_layout()
+plt.show()
+```
+
+#### Exclusión: cuando la lluvia también afecta a la demanda
+
+Supongamos que llueve también en la ciudad y la gente, en días lluviosos, sale menos al mercado. Entonces la lluvia afecta la cantidad por un camino que **no pasa por el precio** y la restricción de exclusión se rompe. El estimador de Wald atribuye al precio un efecto que en realidad es de la lluvia:
+
+$$\operatorname{plim}\hat\beta_{IV} = \beta + \frac{\text{efecto directo de } Z \text{ en } Q}{\text{efecto de } Z \text{ en } P}$$
+
+```{python}
+#| label: exclusion
+#| echo: true
+
+for directo in [0.0, -0.01, -0.03]:
+    df = simular_papa(n=50_000, lluvia_en_demanda=directo, seed=1)
+    print(f"Efecto directo de la lluvia en la demanda = {directo:+.2f}  ->  "
+          f"β̂ IV = {iv(df.log_q, df.log_p, df.lluvia)[0]:.3f}")
+```
+
+Un efecto directo minúsculo produce un sesgo grande porque se divide entre el efecto de la lluvia en el precio, que también es pequeño. Con 50,000 observaciones el estimador es muy preciso... y está equivocado. **Ningún test estadístico detecta esto**: la exclusión se defiende conociendo el mercado (por ejemplo, usando la lluvia en zonas productoras lejanas y no en la ciudad).
+
+::: {.callout-note}
+## Un cuarto supuesto: monotonía
+
+Si la elasticidad es distinta para distintos consumidores o mercados, IV no estima un "promedio de todos", sino el efecto para las unidades cuyo precio efectivamente se mueve con el instrumento (*Local Average Treatment Effect*, LATE). Para ello se requiere **monotonía**: la lluvia no puede subir el precio en unos mercados y bajarlo en otros. Ver @angrist2009mostly para los detalles.
+:::
+
+## De dos etapas a *Machine Learning*
+
+### La analogía: dos problemas de predicción
+
+Volvamos a mirar 2SLS con ojos de *machine learning*:
+
+| Econometría | Machine learning |
+|---|---|
+| Primera etapa: $\widehat{P} = f(Z)$ | Un problema de **predicción** del precio |
+| Segunda etapa: regresar $Q$ contra $\widehat{P}$ | Un parámetro de interés, **no** una predicción |
+| Controles $X$ (temporada, ingreso...) | *Features* |
+| Forma funcional lineal | Supuesto fuerte; los árboles y el boosting no lo necesitan |
+
+La primera etapa es exactamente el tipo de problema en que el *machine learning* es muy bueno: predecir. En la práctica, el mercado real tiene muchas variables (día del año, temperatura, ingreso, festividades, costo de fertilizantes) que afectan al precio y a la demanda de forma no lineal, y 2SLS nos obliga a adivinar esas formas funcionales en **ambas** etapas.
+
+Pero meter un modelo de ML a la primera etapa sin cuidado tiene un problema serio.
+
+### Peligro: sobreajustar la primera etapa
+
+Si la primera etapa tiene mucha capacidad, puede memorizar el precio. Entonces $\widehat{P} \approx P$, incluida su parte contaminada, y la segunda etapa vuelve a ser MCO. Para verlo, usemos un *random forest* como primera etapa, con la lluvia como única variable:
+
+```{python}
+#| label: sobreajuste-primera-etapa
+#| echo: true
+
+from sklearn.model_selection import KFold, cross_val_predict
+
+from sklearn.ensemble import RandomForestRegressor
+
+Z = papa[["lluvia"]]
+bosque = lambda: RandomForestRegressor(n_estimators=300, random_state=0, n_jobs=-1)
+
+# Primera etapa dentro de muestra: predice el precio con los mismos datos con que se entrenó
+p_hat_in = bosque().fit(Z, papa.log_p).predict(Z)
+
+# Primera etapa con cross-fitting: cada precio se predice con un modelo que NO lo vio
+cv = KFold(5, shuffle=True, random_state=0)
+p_hat_cf = cross_val_predict(bosque(), Z, papa.log_p, cv=cv)
+
+print(f"MCO:                                    {iv(papa.log_q, papa.log_p, papa.log_p)[0]:.3f}")
+print(f"2SLS lineal:                            {iv(papa.log_q, papa.log_p, papa.lluvia)[0]:.3f}")
+print(f"Primera etapa random forest, in-sample: {iv(papa.log_q, papa.log_p, p_hat_in)[0]:.3f}")
+print(f"Primera etapa random forest, cross-fit: {iv(papa.log_q, papa.log_p, p_hat_cf)[0]:.3f}")
+print(f"(verdadera: {BETA})")
+```
+
+Un bosque con árboles profundos memoriza cada precio del conjunto de entrenamiento, incluido su choque de demanda, y el estimador regresa al sesgo de MCO. La solución es la misma idea que usamos para evaluar modelos en el capítulo de evaluación: **predecir cada observación con un modelo entrenado sin ella** (*cross-fitting*). Las predicciones fuera de muestra no pueden haber memorizado el choque de demanda de esa observación, así que siguen siendo un instrumento válido.
+
+Esta es la primera pieza de *Double Machine Learning*.
+
+### El teorema de Frisch–Waugh–Lovell: residuo contra residuo
+
+La segunda pieza es un resultado clásico de regresión lineal. En el modelo
+
+$$Y = \theta D + X^\top \gamma + \varepsilon$$
+
+el coeficiente $\hat\theta$ de MCO es idéntico al que se obtiene en tres pasos:
+
+1. Regresar $Y$ contra $X$ y guardar el residuo $\tilde Y = Y - \widehat{E}[Y \mid X]$.
+2. Regresar $D$ contra $X$ y guardar el residuo $\tilde D = D - \widehat{E}[D \mid X]$.
+3. Regresar $\tilde Y$ contra $\tilde D$.
+
+Es decir, **"controlar por $X$" significa quitarle a $Y$ y a $D$ todo lo que $X$ puede predecir**, y medir la relación entre lo que sobra. Los pasos 1 y 2 son, otra vez, problemas de predicción. ¿Y si en lugar de regresiones lineales usamos boosting?
+
+### El modelo parcialmente lineal y *Double Machine Learning*
+
+El **modelo parcialmente lineal** (*Partially Linear Regression*, PLR) es
+
+$$
+\begin{aligned}
+Y &= \theta_0 D + g_0(X) + \varepsilon, & E[\varepsilon \mid D, X] &= 0 \\
+D &= m_0(X) + V, & E[V \mid X] &= 0
+\end{aligned}
+$$
+
+- $Y = \log Q$, $D = \log P$ y $\theta_0$ es la elasticidad: lo único que nos interesa y lo único que suponemos lineal.
+- $g_0(X)$ es cómo los controles mueven la demanda y $m_0(X)$ cómo los controles mueven el precio. Pueden ser **cualquier función**: no se suponen lineales, ni se interpretan. Son *parámetros de estorbo* (*nuisance*).
+
+**Double Machine Learning** [@chernozhukov2018double] estima $\theta_0$ así:
+
+1. Dividir los datos en $K$ partes.
+2. Para cada parte $k$, entrenar con las otras $K-1$ dos modelos de ML cualesquiera: $\hat\ell(X) \approx E[Y \mid X]$ y $\hat m(X) \approx E[D \mid X]$, y predecir sobre la parte $k$ (*cross-fitting*).
+3. Calcular residuos $\tilde Y = Y - \hat\ell(X)$, $\tilde D = D - \hat m(X)$.
+4. $\hat\theta = \dfrac{\sum_i \tilde D_i \tilde Y_i}{\sum_i \tilde D_i^2}$.
+
+Se llama "doble" porque hay dos modelos de ML, uno para $Y$ y otro para $D$. Esto no es un capricho: si solo ajustamos $g_0$ con ML y corremos una regresión de $Y - \hat g(X)$ contra $D$, el sesgo de regularización del modelo de ML (que existe siempre, porque todo modelo de ML sacrifica sesgo por varianza) contamina directamente a $\hat\theta$. Al residualizar **ambas** variables, la estimación queda **ortogonal de Neyman**: los errores de $\hat\ell$ y de $\hat m$ entran en $\hat\theta$ multiplicados entre sí, así que si cada modelo de ML converge "razonablemente" rápido, su producto se vuelve despreciable y $\hat\theta$ es asintóticamente normal, con intervalos de confianza válidos.
+
+```{mermaid}
+%%| fig-cap: "Double Machine Learning para el modelo parcialmente lineal. Los dos modelos de ML se entrenan con cross-fitting; la elasticidad sale de una regresión lineal simple entre residuos."
+flowchart LR
+    X[Controles X] --> ML1[ML: predecir log Q]
+    X --> ML2[ML: predecir log P]
+    ML1 --> R1[Residuo de log Q]
+    ML2 --> R2[Residuo de log P]
+    R1 --> T[Regresión residuo sobre residuo]
+    R2 --> T
+    T --> E[Elasticidad]
+```
+
+### Un mercado más realista: la Central de Abasto
+
+Simulamos ahora 5,000 días-mercado de venta de papa en mercados mayoristas. El precio se fija cada madrugada en función de lo que los comerciantes saben (temporada, temperatura, ingreso, festividades), del costo de los fertilizantes y de la lluvia, que afecta la cosecha de forma **no lineal**: tanto la sequía como el exceso de lluvia reducen la oferta. Las variables afectan a la demanda también de forma no lineal (por ejemplo, la demanda sube en invierno y en festividades en zonas de mayor ingreso). Además, la lluvia tiene temporada (junio a septiembre), así que está correlacionada con la estacionalidad de la demanda: **la lluvia solo es un instrumento válido después de controlar por la temporada**.
+
+Incluimos un parámetro `choque_oculto`: un choque de demanda que los comerciantes ven (por ejemplo, la fila de clientes en la mañana) pero que no está en nuestros datos.
+
+```{python}
+#| label: datos-central
+#| echo: true
+
+def simular_central(n=5000, choque_oculto=0.0, seed=0):
+    rng = np.random.default_rng(seed)
+    dia = rng.uniform(0, 365, n)
+    temp = 18 + 6 * np.sin(2 * np.pi * dia / 365) + rng.normal(0, 2, n)
+    ingreso = rng.normal(0, 1, n)
+    festivo = rng.binomial(1, 0.1, n)
+    fertilizante = rng.normal(0, 1, n)
+    temporada_lluvias = 1 + 2 * np.clip(np.sin(2 * np.pi * (dia - 120) / 365), 0, None)
+    lluvia = rng.gamma(2, 1, n) * temporada_lluvias
+
+    invierno = (dia < 60) | (dia > 335)
+    # g0(X): cómo los controles desplazan la demanda (umbrales e interacciones, no lineal)
+    g = 0.7 * invierno + 0.6 * (ingreso > 0.5) + 0.7 * festivo * (ingreso > 0) + 0.4 * (temp < 14)
+    h = rng.normal(0, choque_oculto, n)                      # choque de demanda no observado
+
+    # Precio: comerciantes anticipan demanda + costos + efecto en U de la lluvia + choques de oferta
+    #   (sequía y exceso de lluvia suben el precio; plagas y transporte son choques no observados)
+    log_p = (g + 0.15 * fertilizante**2 + 0.6 * np.tanh((lluvia - 3) / 3) ** 2
+             + rng.normal(0, 0.5, n) + h)
+    log_q = 2 + BETA * log_p + g + h + rng.normal(0, 0.1, n)
+
+    X = pd.DataFrame({"dia": dia, "temp": temp, "ingreso": ingreso,
+                      "festivo": festivo, "fertilizante": fertilizante})
+    return log_q, log_p, lluvia, X
+
+y, d, z, X = simular_central()
+X.assign(lluvia=z, log_p=d, log_q=y).head()
+```
+
+Comparemos los estimadores "clásicos". Para controlar linealmente por $X$ usamos Frisch–Waugh–Lovell con regresiones lineales:
+
+```{python}
+#| label: central-clasicos
+#| echo: true
+
+def residuo_lineal(v, X):
+    return v - LinearRegression().fit(X, v).predict(X)
+
+y_r, d_r, z_r = (residuo_lineal(v, X) for v in (y, d, z))
+print(f"MCO sin controles:         {iv(y, d, d)[0]:.3f}")
+print(f"MCO con controles lineales: {iv(y_r, d_r, d_r)[0]:.3f}")
+print(f"2SLS (lluvia) sin controles: {iv(y, d, z)[0]:.3f}")
+print(f"2SLS (lluvia) con controles lineales: {iv(y_r, d_r, z_r)[0]:.3f}"
+      f"   (F primera etapa: {f_primera_etapa(d_r, z_r):.1f})")
+print(f"(verdadera: {BETA})")
+```
+
+Todos fallan, por razones distintas. Los controles lineales no capturan los umbrales ni las interacciones de la demanda. La lluvia, en forma lineal, casi no predice el precio porque su efecto es en U (la sequía y el exceso de lluvia lo suben): la recta de la primera etapa sale casi plana, el instrumento es débil y además arrastra la estacionalidad de la demanda.
+
+Ahora implementamos DML. Son pocas líneas; para proyectos reales existe el paquete [`DoubleML`](https://docs.doubleml.org), que implementa esto mismo con más opciones.
+
+```{python}
+#| label: dml-plr
+#| echo: true
+
+from lightgbm import LGBMRegressor
+
+def modelo_ml():
+    return LGBMRegressor(n_estimators=300, learning_rate=0.05, num_leaves=15,
+                         verbose=-1, n_jobs=1)
+
+cv = KFold(5, shuffle=True, random_state=0)
+y_tilde = y - cross_val_predict(modelo_ml(), X, y, cv=cv, n_jobs=-1)   # Y - E[Y|X]
+d_tilde = d - cross_val_predict(modelo_ml(), X, d, cv=cv, n_jobs=-1)   # D - E[D|X]
+theta, se = iv(y_tilde, d_tilde, d_tilde)                              # residuo sobre residuo
+print(f"DML (residuo sobre residuo): {theta:.3f}   (verdadera: {BETA})")
+```
+
+```{python}
+#| label: fig-residuos
+#| fig-cap: "Izquierda: los datos crudos mezclan el efecto del precio con todo lo que mueve a la demanda. Derecha: después de quitarle a precio y cantidad lo que los controles predicen, la relación entre residuos revela la elasticidad."
+#| fig-width: 12
+#| fig-height: 4.5
+#| echo: true
+
+fig, axes = plt.subplots(1, 2, figsize=(12, 4.5))
+axes[0].scatter(d, y, s=6, alpha=0.3, color="gray")
+b = np.polyfit(d, y, 1)
+xx = np.linspace(d.min(), d.max(), 10)
+axes[0].plot(xx, np.polyval(b, xx), "r", lw=2, label=f"MCO: {b[0]:.2f}")
+axes[0].set(title="Datos crudos", xlabel="log P", ylabel="log Q")
+axes[0].legend()
+
+axes[1].scatter(d_tilde, y_tilde, s=6, alpha=0.3, color="tab:blue")
+xx = np.linspace(d_tilde.min(), d_tilde.max(), 10)
+axes[1].plot(xx, theta * xx, "b", lw=2, label=f"DML: {theta:.2f}")
+axes[1].plot(xx, BETA * xx, "k--", lw=2, label=f"Verdadera: {BETA}")
+axes[1].set(title="Residuos (cross-fitting)", xlabel="log P − Ê[log P | X]",
+            ylabel="log Q − Ê[log Q | X]")
+axes[1].legend()
+plt.tight_layout()
+plt.show()
+```
+
+Con controles flexibles nos acercamos mucho a la elasticidad verdadera. El pequeño sesgo que queda tiene una explicación que nos lleva a la idea central de esta sección.
+
+### El residuo del precio *es* un instrumento
+
+Miremos la fórmula de DML con la notación de IV:
+
+$$\hat\theta_{DML} = \frac{\sum_i \tilde D_i \tilde Y_i}{\sum_i \tilde D_i \tilde D_i} \qquad \text{vs.} \qquad \hat\theta_{IV} = \frac{\sum_i Z_i Y_i}{\sum_i Z_i D_i}$$
+
+DML es un estimador IV en el que **el instrumento es $\tilde D = D - E[D \mid X]$**: la parte del precio que no se puede predecir con nada de lo que podría estar moviendo también a la demanda. En nuestro mercado esa parte es, justamente, la variación por costo de fertilizantes, por lluvia y por choques de oferta que ni siquiera observamos (plagas, transporte). Nadie le dijo al algoritmo cuáles eran los instrumentos: **los encontró al quitar del precio todo lo explicable por la demanda.**
+
+Eso tiene dos ventajas frente a un instrumento externo:
+
+1. **No hay que encontrar un instrumento perfecto.** Basta con observar todo lo que mueve simultáneamente al precio y a la demanda. En muchas empresas eso es más realista: el precio lo fija un equipo de *pricing* con base en información que sí está en las bases de datos.
+2. **Usa toda la variación exógena, no solo la de la lluvia.** El instrumento externo descarta la variación por fertilizantes y por choques de oferta; DML la aprovecha, por eso sus intervalos son mucho más angostos.
+
+El precio de esta ventaja es un supuesto fuerte: **no hay confusores no observados** (*unconfoundedness*). Si los comerciantes ven algo de la demanda que nosotros no, el residuo del precio sigue contaminado.
+
+Verlo como IV también explica el sesgo que quedó arriba. En $\sum_i \tilde D_i \tilde D_i$ el "instrumento" y la "variable endógena" son el mismo residuo estimado, así que el error de predicción de $\hat m$ aparece **al cuadrado** en el denominador, igual que un error de medición, y atenúa la elasticidad hacia cero. La versión que se usa en la práctica (el *score* tipo IV de @chernozhukov2018double) usa $\tilde D$ solo como instrumento y el precio real $D$ como variable endógena:
+
+$$\hat\theta = \frac{\sum_i \tilde D_i \,\big(Y_i - \hat g(X_i)\big)}{\sum_i \tilde D_i \, D_i}, \qquad \hat g(X) \approx E[Y - \theta D \mid X]$$
+
+Como $\hat g$ depende de $\theta$, se usa la estimación residuo-sobre-residuo como valor inicial. La función siguiente implementa esto, y ya la dejamos lista para recibir, opcionalmente, un instrumento externo (lo usaremos en la siguiente sección):
+
+```{python}
+#| label: dml
+#| echo: true
+
+def dml(y, d, X, z=None, k=5, seed=0):
+    """Double ML con score tipo IV.
+    Sin z: modelo parcialmente lineal (PLR), el instrumento es D - E[D|X].
+    Con z: PLIV, el instrumento es E[D|X,Z] - E[D|X], aprendido con ML."""
+    cv = KFold(k, shuffle=True, random_state=seed)
+    predecir = lambda F, objetivo: cross_val_predict(modelo_ml(), F, objetivo, cv=cv, n_jobs=-1)
+
+    d_hat = predecir(X, d)                                               # E[D|X]
+    if z is None:
+        instrumento = d - d_hat
+    else:
+        instrumento = predecir(X.assign(instrumento=z), d) - d_hat       # E[D|X,Z] - E[D|X]
+
+    # Paso 1: estimación inicial con residuos
+    theta0 = iv(y - predecir(X, y), d - d_hat, instrumento)[0]
+    # Paso 2: g(X) = E[Y - θD | X] y estimación final usando el precio real
+    g_hat = predecir(X, y - theta0 * d)
+    return iv(y - g_hat, d, instrumento)
+
+theta, se = dml(y, d, X)
+print(f"DML-PLR: {theta:.3f}  IC 95%: [{theta - 1.96 * se:.3f}, {theta + 1.96 * se:.3f}]   (verdadera: {BETA})")
+```
+
+::: {.callout-note}
+## Sesgo de segundo orden
+
+Aun así puede quedar un sesgo pequeño, del orden de 1%. Es el término de "producto de errores" que la ortogonalidad de Neyman vuelve de segundo orden, no cero: depende de qué tan bien aprendan los modelos de ML y se reduce con más datos o mejores modelos. Con 5,000 observaciones el error estándar es tan pequeño que hasta un sesgo de 1% puede dejar la verdad justo en el borde del intervalo.
+:::
+
+### Cuando sí hay choques ocultos: el modelo parcialmente lineal con instrumentos
+
+Si sospechamos de un choque de demanda no observado, combinamos las dos ideas en el **modelo parcialmente lineal con variables instrumentales** (PLIV):
+
+$$Y = \theta_0 D + g_0(X) + \varepsilon, \qquad E[\varepsilon \mid Z, X] = 0$$
+
+La lluvia vuelve a ser el instrumento, pero ahora:
+
+- **Solo necesita ser válida condicional en $X$**: la correlación entre lluvia y temporada se elimina al residualizar.
+- **La forma funcional de la primera etapa se aprende**: en lugar de suponer que la lluvia mueve el precio linealmente, un modelo de ML aprende $E[D \mid X, Z]$. El instrumento que usamos es lo que la lluvia agrega a la predicción del precio:
+  $$\hat Z^* = \hat E[D \mid X, Z] - \hat E[D \mid X]$$
+  Esto captura la forma en U automáticamente, y es la versión con ML del "instrumento óptimo".
+- **La forma funcional de la segunda etapa también se aprende**: $g_0(X)$ se elimina residualizando $Y$ con ML.
+
+La función `dml` de arriba ya hace esto cuando le pasamos `z`:
+
+```{python}
+#| label: dml-pliv
+#| echo: true
+
+for oculto in [0.0, 0.2]:
+    y, d, z, X = simular_central(choque_oculto=oculto, seed=1)
+    print(f"choque oculto = {oculto}:  DML-PLR = {dml(y, d, X)[0]:.3f}   "
+          f"DML-PLIV = {dml(y, d, X, z)[0]:.3f}   (verdadera: {BETA})")
+```
+
+### Comparación por simulación
+
+Una sola muestra puede engañar. Repetimos el experimento 20 veces para cada escenario y comparamos la distribución de cada estimador.
+
+```{python}
+#| label: fig-montecarlo
+#| fig-cap: "Distribución de cada estimador en 20 simulaciones. Sin choques ocultos, DML-PLR es el más preciso. Con un choque de demanda que no observamos, PLR se sesga y solo el instrumento (con controles y forma funcional aprendidos por ML) recupera la elasticidad. 2SLS con controles lineales queda casi siempre fuera de la escala: su primera etapa lineal es un instrumento débil."
+#| fig-width: 13
+#| fig-height: 5
+#| echo: true
+
+def estimadores(y, d, z, X):
+    y_r, d_r, z_r = (residuo_lineal(v, X) for v in (y, d, z))
+    return {
+        "MCO": iv(y, d, d)[0],
+        "MCO +\ncontroles lin.": iv(y_r, d_r, d_r)[0],
+        "2SLS +\ncontroles lin.": iv(y_r, d_r, z_r)[0],
+        "DML-PLR": dml(y, d, X)[0],
+        "DML-PLIV": dml(y, d, X, z)[0],
+    }
+
+escenarios = {"Sin choques ocultos": 0.0, "Con choque de demanda oculto": 0.2}
+fig, axes = plt.subplots(1, 2, figsize=(13, 5), sharey=True)
+for ax, (titulo, oculto) in zip(axes, escenarios.items()):
+    res = pd.DataFrame([estimadores(*simular_central(choque_oculto=oculto, seed=s)) for s in range(20)])
+    ax.boxplot(res.values, tick_labels=res.columns)
+    ax.axhline(BETA, color="k", ls="--", label="Elasticidad verdadera")
+    ax.set(title=titulo, ylabel="β̂", ylim=(-1.5, 0))
+    ax.legend()
+plt.tight_layout()
+plt.show()
+```
+
+### ¿Por qué DML es mejor que los instrumentos solos?
+
+| | 2SLS clásico | DML-PLR | DML-PLIV |
+|---|---|---|---|
+| Necesita instrumento externo | Sí | **No** | Sí |
+| Forma funcional de los controles | Se supone (lineal) | **Se aprende** | **Se aprende** |
+| Forma funcional de la primera etapa | Se supone (lineal) | **Se aprende** | **Se aprende** |
+| Instrumento válido solo condicional en $X$ | Hay que adivinar cómo controlar | — | **Se maneja con ML** |
+| Variación del precio que aprovecha | Solo la del instrumento | Toda la no explicada por $X$ | La del instrumento, de forma óptima |
+| Robusto a confusores no observados | Sí | **No** | Sí |
+| Inferencia válida (intervalos de confianza) | Sí | Sí (ortogonalidad + cross-fitting) | Sí (ortogonalidad + cross-fitting) |
+
+En resumen:
+
+- **DML resuelve los supuestos funcionales de ambas etapas.** Los modelos de ML aprenden cómo los controles afectan al precio y a la demanda, y cómo el instrumento afecta al precio, sin que tengamos que escribir interacciones ni polinomios.
+- **DML ayuda a encontrar instrumentos.** En PLR, el residuo del precio actúa como instrumento y contiene toda la variación de oferta, incluso la que no sabíamos nombrar. En PLIV, ML construye la mejor transformación del instrumento disponible.
+- **Ortogonalización y cross-fitting** hacen que los errores inevitables de los modelos de ML no sesguen la elasticidad, algo que no se logra metiendo ML ingenuamente en la primera etapa.
+
+::: {.callout-important}
+## Lo que el machine learning no puede hacer
+
+DML **no crea identificación**. Si hay confusores no observados y no hay instrumento, ningún modelo los adivina. Si el instrumento viola la exclusión, aprender su forma funcional con ML solo produce un sesgo más preciso. Las preguntas de "¿de dónde viene la variación del precio?" y "¿qué afecta a la demanda?" se siguen respondiendo con conocimiento del negocio, no con un algoritmo.
+:::
+
+## Resumen
+
+Todos los estimadores de este capítulo son el mismo cociente $\hat\theta = \sum_i Z_i \tilde Y_i / \sum_i Z_i \tilde D_i$ (la función `iv`) con distintas elecciones:
+
+| Estimador | Instrumento $Z$ | $\tilde Y$, $\tilde D$ |
+|---|---|---|
+| MCO | $D$ | Sin residualizar |
+| 2SLS | $\widehat{D}$ = predicción lineal con la lluvia | Residuos de regresión lineal sobre $X$ |
+| DML-PLR | $D - \hat E[D \mid X]$ | $Y - \hat g(X)$ y $D$, con ML y cross-fitting |
+| DML-PLIV | $\hat E[D \mid X, Z] - \hat E[D \mid X]$ | $Y - \hat g(X)$ y $D$, con ML y cross-fitting |
+
+La pregunta "¿qué precio debo cobrar?" es causal. Responderla requiere variación en el precio que no venga de la demanda: un instrumento explícito, o controles suficientemente ricos para que lo que queda del precio actúe como uno. El *machine learning* entra para hacer bien la parte predictiva del problema y dejar la parte causal en manos de la estructura del modelo.
